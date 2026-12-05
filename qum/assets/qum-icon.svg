@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#173d38"/>
+      <stop offset="1" stop-color="#102824"/>
+    </linearGradient>
+    <linearGradient id="fur" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#f5a45f"/>
+      <stop offset="1" stop-color="#d9663e"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded app tile -->
+  <rect x="32" y="32" width="960" height="960" rx="220" fill="url(#bg)"/>
+  <circle cx="512" cy="514" r="354" fill="#24534a" opacity=".58"/>
+  <!-- ears -->
+  <path d="M283 351 251 173q-5-35 29-15l171 112M741 351l32-178q5-35-29-15L573 270" fill="url(#fur)" stroke="#472b26" stroke-width="24" stroke-linejoin="round"/>
+  <path d="m298 276-13-70 92 68m349 2 13-70-92 68" fill="#f7d5bd"/>
+  <!-- head -->
+  <path d="M259 478c0-192 106-300 253-300s253 108 253 300c0 183-111 303-253 303S259 661 259 478Z" fill="url(#fur)" stroke="#472b26" stroke-width="25"/>
+  <!-- pale face -->
+  <path d="M337 478c20-94 88-145 175-145s155 51 175 145c18 89-18 188-83 224-30 17-61 24-92 24s-62-7-92-24c-65-36-101-135-83-224Z" fill="#fff0d9"/>
+  <!-- red panda markings -->
+  <path d="M350 420c35-58 81-83 136-83-43 38-57 81-51 128-32-27-59-41-85-45Zm324 0c-35-58-81-83-136-83 43 38 57 81 51 128 32-27 59-41 85-45Z" fill="#a74434"/>
+  <!-- eyes and muzzle -->
+  <ellipse cx="423" cy="477" rx="18" ry="24" fill="#382724"/><ellipse cx="601" cy="477" rx="18" ry="24" fill="#382724"/>
+  <ellipse cx="512" cy="556" rx="71" ry="48" fill="#fffaf0"/>
+  <path d="M495 541q17-17 34 0-2 21-17 22-15-1-17-22Z" fill="#472b26"/>
+  <path d="M512 564v18m0 0q-19 18-37 0m37 0q19 18 37 0" fill="none" stroke="#472b26" stroke-width="10" stroke-linecap="round"/>
+  <!-- small Android phone -->
+  <g transform="rotate(10 690 699)">
+    <rect x="625" y="612" width="137" height="226" rx="27" fill="#e8f5dc" stroke="#472b26" stroke-width="17"/>
+    <rect x="640" y="638" width="107" height="166" rx="12" fill="#78c87c"/>
+    <path d="M665 692v-13m45 13v-13m-56 21h67v42q0 28-33 28t-34-28Z" fill="#f4fff0" stroke="#f4fff0" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="672" cy="699" r="4" fill="#438f59"/><circle cx="707" cy="699" r="4" fill="#438f59"/>
+    <circle cx="694" cy="821" r="7" fill="#472b26"/>
+  </g>
+  <!-- tail curl -->
+  <path d="M270 685c-98 56-101 159-12 186 62 19 125-22 113-76-8-38-59-49-82-21" fill="none" stroke="#472b26" stroke-width="25" stroke-linecap="round"/>
+  <path d="M270 685c-98 56-101 159-12 186 62 19 125-22 113-76-8-38-59-49-82-21" fill="none" stroke="#df7546" stroke-width="15" stroke-linecap="round"/>
+</svg>

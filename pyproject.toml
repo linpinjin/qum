@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qum-desktop"
+version = "0.1.0"
+description = "A desktop manager for the Android Emulator (ARM64) and USB devices"
+requires-python = ">=3.9"
+dependencies = ["PySide6-Essentials>=6.5,<7"]
+
+[project.optional-dependencies]
+build = ["pyinstaller>=6.0"]
+
+[project.scripts]
+qum = "qum.app:main"
+
+[tool.setuptools.packages.find]
+include = ["qum*"]
+
+[tool.setuptools.package-data]
+qum = ["assets/*.svg", "assets/*.icns", "assets/*.ico"]

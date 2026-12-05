@@ -1,0 +1,42 @@
+# 项目临时文件：测试镜像、磁盘、日志、截图及打包中间产物
+/temp/
+
+# Python 虚拟环境与缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+
+# Python 包元数据与构建产物（保留 qum/assets/ 中的图标资源）
+*.egg-info/
+.eggs/
+/build/
+/dist/
+
+# 测试覆盖率
+.coverage
+.coverage.*
+/htmlcov/
+/coverage.xml
+
+# 本地环境与密钥配置；示例配置可提交
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# 编辑器及操作系统文件
+/.idea/
+/.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
