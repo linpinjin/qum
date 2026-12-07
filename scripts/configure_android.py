@@ -1,4 +1,4 @@
-"""Configure QUM's SDK and create/reuse an independent ARM64 AVD.
+"""Configure QUM's SDK and create/reuse an independent native-ABI AVD.
 
 Run from the project root: python -m scripts.configure_android --start
 Does not download components, accept licenses, or touch Android Studio's AVDs.
@@ -10,7 +10,7 @@ import sys
 import time
 from dataclasses import replace
 
-from qum.android import AndroidConfig, AndroidManager, AndroidTools
+from qum.android import AndroidConfig, AndroidManager, AndroidTools, native_abi, native_arch_label
 from qum.manager import ERROR, RUNNING, STOPPED, UNKNOWN
 from qum.storage import Store
 
@@ -20,14 +20,15 @@ def check_memory_request(config, requested):
         raise ValueError(f"该镜像至少需要 {config.minimum_memory_mb} MiB；更小的内存请求不会生效")
 
 
-def configure(store, tools, name="Android ARM64", image=None, memory=None, cpus=None, gpu=None):
+def configure(store, tools, name=None, image=None, memory=None, cpus=None, gpu=None):
+    name = name or f"Android {native_arch_label()}"
     for tool in ("emulator", "adb", "avdmanager", "sdkmanager"):
         tools.find(tool)
     images = tools.installed_images()
     if not images:
-        raise RuntimeError("SDK 中没有完整的 ARM64 系统镜像，请先在 SDK Manager 安装 arm64-v8a 镜像")
+        raise RuntimeError(f"SDK 中没有完整的 {native_arch_label()} 系统镜像，请先在 SDK Manager 安装 {native_abi()} 镜像")
     if image is not None and image not in images:
-        raise ValueError(f"未安装所选 ARM64 系统镜像：{image}")
+        raise ValueError(f"未安装所选 {native_arch_label()} 系统镜像：{image}")
     manager = AndroidManager(store, tools)
     devices = manager.list_devices()
     if manager.warnings:
@@ -68,7 +69,7 @@ def configure(store, tools, name="Android ARM64", image=None, memory=None, cpus=
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", default="", help="Android SDK 根目录，默认自动发现")
-    parser.add_argument("--name", default="Android ARM64")
+    parser.add_argument("--name", default=f"Android {native_arch_label()}")
     parser.add_argument("--image", help="已安装镜像包名；留空选择最新数字 API（含 37.0 等点分版本）")
     parser.add_argument("--memory", type=int, help="内存 MiB；已有设备未指定则保留")
     parser.add_argument("--cpus", type=int, help="CPU 数量；已有设备未指定则保留")

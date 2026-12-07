@@ -12,7 +12,10 @@ from PySide6.QtWidgets import (
     QSpinBox, QSplitter, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from .android import BOOTING, AndroidConfig, AndroidManager, AndroidTools, effective_dns_servers, host_dns_servers
+from .android import (
+    BOOTING, AndroidConfig, AndroidManager, AndroidTools, effective_dns_servers,
+    host_dns_servers, image_arch_label, native_abi, native_arch_label,
+)
 from .apk_list import APKListWidget, choose_apk_destination
 from .manager import ERROR, RUNNING, STOPPED, UNKNOWN, VMStatus
 
@@ -39,7 +42,7 @@ class AndroidDialog(QDialog):
     def __init__(self, images, parent=None, config=None):
         super().__init__(parent)
         self.config = config or AndroidConfig.new(image=images[0] if images else "")
-        self.setWindowTitle("配置 Android 设备" if config else "创建 ARM64 Android 设备")
+        self.setWindowTitle("配置 Android 设备" if config else f"创建 {native_arch_label()} Android 设备")
         self.resize(610, 500)
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -63,16 +66,16 @@ class AndroidDialog(QDialog):
         self.gpu.setCurrentIndex(max(0, self.gpu.findData(self.config.gpu)))
         self.dns = QLineEdit(self.config.dns_server)
         self.dns.setPlaceholderText("自动（宿主使用代理 fake-IP 时改走公共 DNS）")
-        for label, widget in (("设备名称", self.name), ("ARM64 系统镜像", self.image),
+        for label, widget in (("设备名称", self.name), (f"{native_arch_label()} 系统镜像", self.image),
                               ("内存", self.memory), ("CPU", self.cpus), ("宽度", self.width),
                               ("高度", self.height), ("屏幕密度", self.density), ("GPU", self.gpu),
                               ("DNS", self.dns)):
             form.addRow(label, widget)
         layout.addLayout(form)
         hint = QLabel(
-            "使用官方 SDK 中已安装的 arm64-v8a 镜像，不使用 ISO 或手机刷机包。\n"
+            f"使用官方 SDK 中已安装的 {native_abi()} 镜像，不使用 ISO 或手机刷机包。\n"
             "设备数据独立保存；默认 6 GiB 数据分区，每次冷启动，不自动加载或保存快照。\n"
-            "首版面向 Apple Silicon。摄像头、录音和音频默认关闭；不会自动安装 Google Play。\n"
+            "仅支持宿主原生架构（ARM64 宿主运行 arm64-v8a，x86_64 宿主运行 x86_64）。摄像头、录音和音频默认关闭；不会自动安装 Google Play。\n"
             "当前引擎：API 37 及以上至少 4096 MiB，API 36 至少 2560 MiB；更小的设置会被自动提高。"
             f"\nDNS 留空时为自动：{self.dns_hint()}。可用逗号分隔最多 4 个服务器。"
         )
@@ -129,7 +132,7 @@ class AndroidPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 14)
         header = QHBoxLayout()
-        title = QLabel("Android · ARM64")
+        title = QLabel(f"Android · {native_arch_label()}")
         title.setObjectName("brand")
         header.addWidget(title)
         header.addStretch()
@@ -278,7 +281,7 @@ class AndroidPanel(QWidget):
             item = self.list.item(index)
             current = self.devices[item.data(Qt.ItemDataRole.UserRole)]
             state = self.states.get(current.id, VMStatus("检测中")).state
-            item.setText(f"{current.name}\n{state}  ·  ARM64")
+            item.setText(f"{current.name}\n{state}  ·  {image_arch_label(current.image)}")
         state = self.states.get(config.id, VMStatus("检测中")) if config else VMStatus(STOPPED)
         stopped = state.state in (STOPPED, ERROR)
         enabled = config is not None and not self.busy
@@ -294,16 +297,16 @@ class AndroidPanel(QWidget):
         self.sdk_button.setEnabled(not self.busy)
         self.refresh_button.setEnabled(not self.busy)
         self.title.setText(config.name if config else "准备 Android 环境")
-        self.status_label.setText(state.state if config else "安装 SDK 与 ARM64 系统镜像后创建设备")
+        self.status_label.setText(state.state if config else f"安装 SDK 与 {native_arch_label()} 系统镜像后创建设备")
         dns = effective_dns_servers(config, host_dns_servers()) if config else ""
         self.details.setText(
             f"系统镜像    {config.image}\n\n内存        {config.effective_memory_mb} MiB\n\n"
             f"CPU         {config.cpus} 核\n\n屏幕        {config.width} × {config.height} · {config.density} dpi\n\n"
             f"GPU         {config.gpu}\n\nDNS         {dns or '跟随宿主'}\n\nAVD         {config.avd_name}"
             if config else
-            "1. 安装 Android Studio，打开 SDK Manager。\n\n"
+            "1. 安装 Android Studio，打开 SDK Manager（或使用「设置 → 运行环境…」一键安装）。\n\n"
             "2. 安装 Android Emulator、Platform-Tools、Command-line Tools (latest)。\n\n"
-            "3. 勾选 Show Package Details，安装所需 API 的 ARM 64 v8a System Image。\n\n"
+            f"3. 勾选 Show Package Details，安装所需 API 的 {native_abi()} System Image。\n\n"
             "4. 在本页选择 SDK 根目录，刷新后点击「创建 Android」。\n\n"
             "SDK 许可需由你阅读并接受；QUM 不自动下载或接受许可。"
         )
@@ -361,7 +364,7 @@ class AndroidPanel(QWidget):
         def done(result):
             text, self.images = result
             self.diagnostics.setPlainText(text)
-            self.environment_label.setText(f"SDK：{self.manager.tools.root or '未找到，请选择 SDK'}   ·   已安装 ARM64 镜像：{len(self.images)} 个")
+            self.environment_label.setText(f"SDK：{self.manager.tools.root or '未找到，请选择 SDK'}   ·   已安装 {native_arch_label()} 镜像：{len(self.images)} 个")
 
         self.operate("检查 SDK", self.manager.tools.diagnostics, done)
 

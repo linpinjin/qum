@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QTabWidget
 
 from . import __version__
+from .android import native_arch_label
 from .model import host_arch
 from .storage import Store
 
@@ -109,7 +110,7 @@ class MainWindow(QMainWindow):
         self.android_panel = AndroidPanel(store, self.tasks, self)
         self.real_device_panel = RealDevicePanel(store, self.tasks, self)
         self.workspaces = QTabWidget()
-        self.workspaces.addTab(self.android_panel, "Android · ARM64")
+        self.workspaces.addTab(self.android_panel, f"Android · {native_arch_label()}")
         self.workspaces.addTab(self.real_device_panel, "真实设备")
         self.workspaces.currentChanged.connect(
             lambda index: self.real_device_panel.on_activate() if index == self.DEVICES_TAB else None)

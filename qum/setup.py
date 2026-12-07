@@ -1,4 +1,4 @@
-"""运行环境检查与安装：JDK、Android 命令行工具、Platform-Tools、Emulator、ARM64 系统镜像、scrcpy。
+"""运行环境检查与安装：JDK、Android 命令行工具、Platform-Tools、Emulator、原生系统镜像（ARM64 / x86_64）、scrcpy。
 
 所有下载均来自官方来源（Google SDK 仓库、Adoptium Temurin、Homebrew / winget），
 并校验官方清单中的校验和。Android SDK 许可由用户在界面中确认后才会接受。
@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from .android import AndroidTools
+from .android import AndroidTools, native_abi, native_arch_label
 from .real_device import RealDeviceManager
 from .storage import default_home, managed_jdk_home
 
@@ -35,12 +35,20 @@ LICENSE_URL = "https://developer.android.com/studio/terms"
 SCRCPY_URL = "https://github.com/Genymobile/scrcpy/releases"
 MIN_JAVA = 17
 
-IMAGE_CHOICES = [
-    ("Android 16 · AOSP 轻量（无 Google 服务）", "system-images;android-36;default;arm64-v8a"),
-    ("Android 16 · Google Play", "system-images;android-36;google_apis_playstore;arm64-v8a"),
-    ("Android 17 · AOSP", "system-images;android-37.0;default;arm64-v8a"),
-    ("Android 15 · AOSP", "system-images;android-35;default;arm64-v8a"),
+_IMAGE_TEMPLATES = [
+    ("Android 16 · AOSP 轻量（无 Google 服务）", "system-images;android-36;default;{abi}"),
+    ("Android 16 · Google Play", "system-images;android-36;google_apis_playstore;{abi}"),
+    ("Android 17 · AOSP", "system-images;android-37.0;default;{abi}"),
+    ("Android 15 · AOSP", "system-images;android-35;default;{abi}"),
 ]
+
+
+def image_choices(abi: Optional[str] = None) -> list:
+    target = abi or native_abi()
+    return [(label, template.format(abi=target)) for label, template in _IMAGE_TEMPLATES]
+
+
+IMAGE_CHOICES = image_choices("arm64-v8a")
 
 
 class Cancelled(Exception):
@@ -76,6 +84,10 @@ def host_os() -> str:
 
 def is_arm() -> bool:
     return platform.machine().lower() in ("arm64", "aarch64")
+
+
+def is_supported_arch() -> bool:
+    return platform.machine().lower() in ("arm64", "aarch64", "x86_64", "amd64")
 
 
 def default_sdk_dir() -> Path:
@@ -120,9 +132,11 @@ def scrcpy_path() -> Optional[Path]:
 def check(sdk: Path) -> list:
     tools = AndroidTools(str(sdk))
     items = []
-    arch_ok = is_arm()
-    items.append(Item("arch", "宿主架构（模拟器需要 ARM64）", False, arch_ok,
-                      platform.machine() + ("" if arch_ok else " · 仅可使用真机功能，无法运行 ARM64 模拟器")))
+    arch_ok = is_supported_arch()
+    abi = native_abi()
+    arch_label = native_arch_label()
+    items.append(Item("arch", "宿主架构（原生模拟器）", False, arch_ok,
+                      platform.machine() + (f" · 支持 {abi} 模拟器" if arch_ok else " · 仅可使用真机功能，无法运行原生模拟器")))
     java = java_executable(tools)
     major = java_major(java) if java else None
     items.append(Item("java", f"Java（JDK {MIN_JAVA}+）", True, bool(major and major >= MIN_JAVA),
@@ -135,8 +149,8 @@ def check(sdk: Path) -> list:
             items.append(Item(key, label, True, True, str(tools.find(tool))))
         except FileNotFoundError:
             items.append(Item(key, label, True, False, "未安装"))
-    images = tools.installed_images()
-    items.append(Item("image", "ARM64 系统镜像", True, bool(images),
+    images = tools.installed_images(abi)
+    items.append(Item("image", f"{arch_label} 系统镜像", True, bool(images),
                       f"已安装 {len(images)} 个：{images[0]}" + (" 等" if len(images) > 1 else "") if images else "未安装"))
     scrcpy = scrcpy_path()
     items.append(Item("scrcpy", "scrcpy（真机投屏，可选）", False, bool(scrcpy), str(scrcpy) if scrcpy else "未安装"))
@@ -246,18 +260,22 @@ def _safe_target(root: Path, name: str) -> Path:
 
 def extract_zip(archive: Path, destination: Path, ctx: Context) -> None:
     with zipfile.ZipFile(archive) as bundle:
-        for info in bundle.infolist():
+        entries = bundle.infolist()
+        total = len(entries)
+        for index, info in enumerate(entries, 1):
             ctx.check()
             target = _safe_target(destination, info.filename)
             if info.is_dir():
                 target.mkdir(parents=True, exist_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with bundle.open(info) as source, open(target, "wb") as out:
-                shutil.copyfileobj(source, out)
-            mode = info.external_attr >> 16
-            if mode & 0o111:
-                os.chmod(target, 0o755)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.open(info) as source, open(target, "wb") as out:
+                    shutil.copyfileobj(source, out)
+                mode = info.external_attr >> 16
+                if mode & 0o111:
+                    os.chmod(target, 0o755)
+            if total and (index == total or index % 25 == 0):
+                ctx.progress(index, total)
 
 
 def extract_tar(archive: Path, destination: Path, ctx: Context) -> None:
@@ -273,6 +291,7 @@ def extract_tar(archive: Path, destination: Path, ctx: Context) -> None:
 
 def run_streaming(ctx: Context, command: list, env: Optional[dict] = None, stdin_text: str = "") -> None:
     ctx.log("$ " + " ".join(str(part) for part in command))
+    ctx.progress(0, 0)
     process = subprocess.Popen([str(part) for part in command],
                                stdin=subprocess.PIPE if stdin_text else subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -291,8 +310,10 @@ def run_streaming(ctx: Context, command: list, env: Optional[dict] = None, stdin
             if not line:
                 continue
             match = re.search(r"(\d+)%", line)
-            if match:  # sdkmanager 会高频刷新进度行，按 10% 折叠
-                percent = int(match.group(1)) // 10
+            if match:  # sdkmanager 会高频刷新进度行，按 10% 折叠日志并实时更新进度条
+                pct = min(100, max(0, int(match.group(1))))
+                ctx.progress(pct, 100)
+                percent = pct // 10
                 if percent == last:
                     continue
                 last = percent
@@ -305,6 +326,7 @@ def run_streaming(ctx: Context, command: list, env: Optional[dict] = None, stdin
     code = process.wait()
     if code:
         raise RuntimeError(f"命令失败（退出码 {code}）")
+    ctx.progress(100, 100)
 
 
 # ---------------------------------------------------------------- 安装步骤

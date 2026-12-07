@@ -44,7 +44,7 @@ class SetupDialog(QDialog):
         title = QLabel("运行环境")
         title.setObjectName("title")
         layout.addWidget(title)
-        intro = QLabel("QUM 需要 Java、Android SDK 组件和一个 ARM64 系统镜像才能运行模拟器。"
+        intro = QLabel(f"QUM 需要 Java、Android SDK 组件和一个 {env.native_arch_label()}（{env.native_abi()}）系统镜像才能运行模拟器。"
                        "下面显示当前安装情况，缺少的项目可以逐项安装，或一键装齐。")
         intro.setWordWrap(True)
         intro.setObjectName("muted")
@@ -70,7 +70,7 @@ class SetupDialog(QDialog):
         layout.addWidget(self.card)
 
         self.image_combo = QComboBox()
-        for label, package in env.IMAGE_CHOICES:
+        for label, package in env.image_choices():
             self.image_combo.addItem(label, package)
 
         license_row = QHBoxLayout()
@@ -99,8 +99,9 @@ class SetupDialog(QDialog):
 
         self.bar = QProgressBar()
         self.bar.setRange(0, 100)
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(8)
+        self.bar.setTextVisible(True)
+        self.bar.setFormat("%p%")
+        self.bar.setFixedHeight(18)
         layout.addWidget(self.bar)
         self.summary = QLabel()
         self.summary.setWordWrap(True)
@@ -153,8 +154,8 @@ class SetupDialog(QDialog):
                 self.grid.addWidget(button, row, 3)
                 self.rows[item.key] = button
         missing = [item for item in self.items if item.required and not item.ok]
-        if not env.is_arm():
-            self.summary.setText("当前不是 ARM64 宿主：模拟器不可用，但仍可使用「真实设备」功能。")
+        if not env.is_supported_arch():
+            self.summary.setText("当前宿主架构不支持原生模拟器：模拟器不可用，但仍可使用「真实设备」功能。")
         elif missing:
             self.summary.setText("还缺少：" + "、".join(item.label for item in missing))
         else:
@@ -180,12 +181,16 @@ class SetupDialog(QDialog):
         self.log_view.appendPlainText(text)
 
     def set_progress(self, done, total):
-        if total:
+        if total > 0:
             self.bar.setRange(0, 100)
-            self.bar.setValue(int(done * 100 / total))
+            value = min(100, max(0, int(done * 100 / total)))
+            self.bar.setValue(value)
+            if self.running:
+                self.summary.setText(f"正在安装，请保持网络畅通…（{value}%）")
         else:
-            self.bar.setRange(0, 100)
-            self.bar.setValue(0)
+            self.bar.setRange(0, 0)
+            if self.running:
+                self.summary.setText("正在安装，请保持网络畅通…")
 
     def need_license(self):
         if self.license_box.isChecked():
@@ -219,7 +224,7 @@ class SetupDialog(QDialog):
         self.cancel.clear()
         self.running = True
         self.log_view.clear()
-        self.bar.setValue(0)
+        self.bar.setRange(0, 0)
         for button in self.rows.values():
             button.setEnabled(False)
         self.install_all_button.setEnabled(False)
@@ -255,6 +260,7 @@ class SetupDialog(QDialog):
     def job_finished(self, ok, message):
         self.running = False
         self.cancel_button.setEnabled(False)
+        self.bar.setRange(0, 100)
         self.bar.setValue(100 if ok else 0)
         if ok and message == "open-scrcpy":
             self.append_log("无法自动安装 scrcpy，已打开官方下载页面。")

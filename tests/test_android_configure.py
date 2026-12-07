@@ -2,6 +2,7 @@ import contextlib
 import io
 import sys
 
+from qum.android import native_abi
 from scripts.configure_android import configure
 from tests.test_android import AndroidFixture, PACKAGE
 
@@ -14,7 +15,7 @@ class ConfigureAndroidTest(AndroidFixture):
     def test_repeatable_and_preserves_existing_image(self):
         manager, config = self.configure(name="My Android")
         self.assertEqual(self.store.settings()["android_sdk"], str(self.sdk))
-        newer = self.sdk / "system-images/android-37.0/google_apis/arm64-v8a"
+        newer = self.sdk / f"system-images/android-37.0/google_apis/{native_abi()}"
         newer.mkdir(parents=True)
         (newer / "system.img").touch()
         _, repeated = self.configure(name="My Android")

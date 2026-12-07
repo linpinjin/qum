@@ -95,6 +95,13 @@ class GuiTest(unittest.TestCase):
             dialog.install_one("cmdline")
             info.assert_called_once()
             self.assertFalse(dialog.running)
+        dialog.running = True
+        dialog.set_progress(0, 0)
+        self.assertEqual((dialog.bar.minimum(), dialog.bar.maximum()), (0, 0))
+        dialog.set_progress(45, 100)
+        self.assertEqual((dialog.bar.minimum(), dialog.bar.maximum(), dialog.bar.value()), (0, 100, 45))
+        self.assertIn("45%", dialog.summary.text())
+        dialog.running = False
         dialog.close()
 
     def test_settings_menu_blocked_while_busy(self):

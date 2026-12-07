@@ -1,4 +1,4 @@
-"""Opt-in boot test for a manually installed, licensed Android SDK / ARM64 image.
+"""Opt-in boot test for a manually installed, licensed Android SDK / native image.
 
 No downloads or license acceptance are performed. Set QUM_TEST_ANDROID=1 to run.
 """
@@ -10,7 +10,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from qum.android import AndroidConfig, AndroidManager, AndroidTools
+from qum.android import AndroidConfig, AndroidManager, AndroidTools, native_abi
 from qum.manager import ERROR, RUNNING, STOPPED
 from qum.model import host_arch
 from qum.storage import Store
@@ -24,14 +24,13 @@ class HeadlessAndroidManager(AndroidManager):
 
 @unittest.skipUnless(os.environ.get("QUM_TEST_ANDROID") == "1", "Set QUM_TEST_ANDROID=1 to boot real Android")
 class RealAndroidTest(unittest.TestCase):
-    def test_arm64_boot_and_shutdown(self):
-        if host_arch() != "aarch64":
-            self.skipTest("Native ARM64 host required")
+    def test_native_boot_and_shutdown(self):
+        abi = native_abi()
         tools = AndroidTools()
         for name in ("emulator", "adb", "avdmanager"):
             tools.find(name)  # Explicit opt-in fails clearly if the SDK is incomplete.
-        images = tools.installed_images()
-        self.assertTrue(images, "Install an ARM64 system image before enabling this test")
+        images = tools.installed_images(abi)
+        self.assertTrue(images, f"Install a {abi} system image before enabling this test")
         with temporary_directory() as root:
             manager = HeadlessAndroidManager(Store(Path(root)), tools)
             config = replace(AndroidConfig.new(image=images[0]), gpu="software")
@@ -53,7 +52,7 @@ class RealAndroidTest(unittest.TestCase):
                 self.assertTrue(any(app.is_system for app in apps))
                 self.assertTrue(any(app.package_name == "android" for app in apps))
                 runtime = manager._ready(config)
-                self.assertEqual(manager._adb(runtime, ["shell", "getprop", "ro.product.cpu.abi"]), "arm64-v8a")
+                self.assertEqual(manager._adb(runtime, ["shell", "getprop", "ro.product.cpu.abi"]), abi)
                 manager.stop(config)
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline and manager.status(config).state != STOPPED:

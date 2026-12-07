@@ -121,10 +121,31 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(env.blocked_reason("cmdline", items), "")
         self.assertIn("命令行工具", env.blocked_reason("emulator", items))
 
-    def test_image_choices_match_arm64_pattern(self):
+    def test_image_choices_match_image_pattern(self):
         from qum.android import IMAGE_PATTERN
-        for _label, package in env.IMAGE_CHOICES:
-            self.assertTrue(IMAGE_PATTERN.fullmatch(package), package)
+        for abi in ("arm64-v8a", "x86_64"):
+            for _label, package in env.image_choices(abi):
+                self.assertTrue(IMAGE_PATTERN.fullmatch(package), package)
+
+    def test_run_streaming_reports_percent_progress(self):
+        logs = []
+        progress = []
+        ctx = env.Context(logs.append, lambda done, total: progress.append((done, total)))
+
+        class FakeProc:
+            def __init__(self):
+                self.stdout = io.StringIO("Fetching...\n15% Downloading...\n18% Downloading...\n100% Done\n")
+                self.stdin = None
+
+            def wait(self):
+                return 0
+
+        with patch("qum.setup.subprocess.Popen", return_value=FakeProc()):
+            env.run_streaming(ctx, ["sdkmanager", "--install", "emulator"])
+        self.assertEqual(progress[0], (0, 0))
+        self.assertIn((15, 100), progress)
+        self.assertIn((18, 100), progress)
+        self.assertEqual(progress[-1], (100, 100))
 
 
 if __name__ == "__main__":

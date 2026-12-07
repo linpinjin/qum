@@ -1,4 +1,4 @@
-"""Official Android Emulator backend. Only QUM-owned ARM64 AVDs are managed."""
+"""Official Android Emulator backend. Only QUM-owned native-ABI AVDs are managed."""
 from __future__ import annotations
 
 import ipaddress
@@ -23,7 +23,30 @@ from .model import host_arch
 from .storage import Store, managed_jdk_home, write_json
 
 BOOTING = "Android 启动中"
-IMAGE_PATTERN = re.compile(r"system-images;android-[0-9]+(?:\.[0-9]+)*;[A-Za-z0-9][A-Za-z0-9_.-]*;arm64-v8a\Z")
+SUPPORTED_ABIS = {"aarch64": "arm64-v8a", "x86_64": "x86_64"}
+ABI_LABELS = {"arm64-v8a": "ARM64", "x86_64": "x86_64"}
+IMAGE_PATTERN = re.compile(r"system-images;android-[0-9]+(?:\.[0-9]+)*;[A-Za-z0-9][A-Za-z0-9_.-]*;(?:arm64-v8a|x86_64)\Z")
+
+
+def native_abi(arch=None):
+    """Return the Android system-image ABI matching the host architecture."""
+    return SUPPORTED_ABIS.get(arch or host_arch(), "x86_64")
+
+
+def native_arch_label(arch=None):
+    """Return a concise UI label for the host's native Android ABI."""
+    return ABI_LABELS[native_abi(arch)]
+
+
+def image_abi(package):
+    """Extract the ABI segment from a validated Android system-image package name."""
+    return package.rsplit(";", 1)[-1] if isinstance(package, str) and ";" in package else ""
+
+
+def image_arch_label(package):
+    """Return a concise UI label for a system-image package's ABI."""
+    abi = image_abi(package)
+    return ABI_LABELS.get(abi, abi or "未知架构")
 # Clash, Surge, Shadowrocket and other TUN proxy clients answer DNS with
 # addresses from 198.18.0.0/15 ("fake-IP"). Those mappings are recycled while
 # an app keeps its own DNS cache, so a guest that used them connects to the
@@ -186,7 +209,9 @@ class AndroidConfig:
     dns_server: str = ""
 
     @classmethod
-    def new(cls, name="Android ARM64", image=""):
+    def new(cls, name=None, image=""):
+        if name is None:
+            name = f"Android {image_arch_label(image) if image else native_arch_label()}"
         config = cls(id=str(uuid4()), name=name, image=image)
         config.memory_mb = config.effective_memory_mb
         return config
@@ -235,7 +260,7 @@ class AndroidConfig:
         if any(ord(char) < 32 for char in self.name):
             raise ValueError("设备名称不能包含控制字符")
         if not isinstance(self.image, str) or not IMAGE_PATTERN.fullmatch(self.image):
-            raise ValueError("请选择已安装的 ARM64（arm64-v8a）Android 系统镜像")
+            raise ValueError("请选择已安装的原生架构（arm64-v8a / x86_64）Android 系统镜像")
         for value, low, high, label in (
             (self.memory_mb, 512, 32768, "内存 MiB"), (self.cpus, 1, 32, "CPU 数量"),
             (self.width, 240, 3840, "屏幕宽度"), (self.height, 320, 3840, "屏幕高度"),
@@ -269,10 +294,18 @@ class AndroidTools:
         if explicit:
             return Path(explicit).expanduser().resolve()
         candidates = [os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT")]
-        candidates += [str(Path.home() / "Library/Android/sdk"), str(Path.home() / "Android/Sdk")]
-        if os.environ.get("LOCALAPPDATA"):
-            candidates.append(str(Path(os.environ["LOCALAPPDATA"]) / "Android/Sdk"))
         for candidate in candidates:
+            if candidate and Path(candidate).expanduser().is_dir():
+                return Path(candidate).expanduser().resolve()
+        home_candidates = []
+        try:
+            home = Path.home()
+            home_candidates += [str(home / "Library/Android/sdk"), str(home / "Android/Sdk")]
+        except RuntimeError:
+            pass
+        if os.environ.get("LOCALAPPDATA"):
+            home_candidates.append(str(Path(os.environ["LOCALAPPDATA"]) / "Android/Sdk"))
+        for candidate in home_candidates:
             if candidate and Path(candidate).expanduser().is_dir():
                 return Path(candidate).expanduser().resolve()
         return None
@@ -401,16 +434,17 @@ class AndroidTools:
 
     def image_path(self, package):
         if not IMAGE_PATTERN.fullmatch(package):
-            raise ValueError("无效的 ARM64 系统镜像包名")
+            raise ValueError("无效的 Android 系统镜像包名")
         if not self.root:
             raise FileNotFoundError("请先选择 Android SDK")
         return self.root.joinpath(*package.split(";"))
 
-    def installed_images(self):
+    def installed_images(self, abi=None):
         if not self.root:
             return []
+        target_abi = abi or native_abi()
         result = []
-        for image in (self.root / "system-images").glob("android-*/*/arm64-v8a/system.img"):
+        for image in (self.root / "system-images").glob(f"android-*/*/{target_abi}/system.img"):
             package = ";".join(image.parent.relative_to(self.root).parts)
             if IMAGE_PATTERN.fullmatch(package):
                 result.append(package)
@@ -419,17 +453,17 @@ class AndroidTools:
         ), reverse=True)
 
     def diagnostics(self):
-        result = [f"SDK：{self.root or '未找到'}", f"主机架构：{host_arch()}",
+        abi = native_abi()
+        label = native_arch_label()
+        result = [f"SDK：{self.root or '未找到'}", f"主机架构：{host_arch()}（原生镜像 ABI：{abi}）",
                   f"SDK Java：{self.java_home() or '使用 PATH 中的 Java'}"]
         for tool in ("emulator", "adb", "avdmanager", "sdkmanager"):
             try:
                 result.append(f"✓ {tool}：{self.find(tool)}")
             except FileNotFoundError as exc:
                 result.append(f"✗ {tool}：{exc}")
-        images = self.installed_images()
-        result.append(f"ARM64 系统镜像：{len(images)} 个")
-        if host_arch() != "aarch64":
-            result.append("当前接入仅支持 ARM64 宿主运行 ARM64 AVD，不支持在 x86 宿主跨架构启动。")
+        images = self.installed_images(abi)
+        result.append(f"{label} 系统镜像：{len(images)} 个")
         return "\n".join(result), images
 
 
@@ -495,7 +529,7 @@ class AndroidManager:
         with self.lock:
             config.validate()
             if not (self.tools.image_path(config.image) / "system.img").is_file():
-                raise FileNotFoundError("系统镜像尚未安装，请在 SDK Manager 中安装对应 ARM64 镜像")
+                raise FileNotFoundError(f"系统镜像尚未安装，请在 SDK Manager 中安装对应 {image_arch_label(config.image)} 镜像")
             directory = self.directory(config)
             directory.mkdir(exist_ok=False)
             registry = self.avd_home / f"{config.avd_name}.ini"
@@ -637,10 +671,13 @@ class AndroidManager:
 
     def build_command(self, config, port):
         config.validate()
-        if host_arch() != "aarch64":
-            raise RuntimeError("ARM64 Android Emulator 需要 ARM64 宿主；此后端不提供 x86 跨架构模拟")
+        abi = image_abi(config.image)
+        expected_abi = native_abi()
+        if abi != expected_abi:
+            raise RuntimeError(f"{image_arch_label(config.image)}（{abi}）Android Emulator 需要对应架构宿主；"
+                               f"当前宿主为 {host_arch()}（仅支持 {expected_abi} 原生模拟）")
         if not (self.tools.image_path(config.image) / "system.img").is_file():
-            raise FileNotFoundError("Android ARM64 系统镜像已被移动或删除")
+            raise FileNotFoundError(f"Android {image_arch_label(config.image)} 系统镜像已被移动或删除")
         return [str(self.tools.find("emulator")), "-avd", config.avd_name,
                 "-port", str(port), "-memory", str(config.effective_memory_mb), "-cores", str(config.cpus),
                 "-gpu", config.gpu, "-accel", "on", "-no-snapshot", "-no-boot-anim",

@@ -12,13 +12,13 @@ from unittest.mock import Mock, patch
 
 from qum.android import (
     BOOTING, AndroidConfig, AndroidManager, AndroidTools, effective_dns_servers,
-    host_dns_servers, parse_dns_servers, parse_package_listing, uses_fake_ip_dns,
+    host_dns_servers, native_abi, parse_dns_servers, parse_package_listing, uses_fake_ip_dns,
 )
 from qum.manager import RUNNING, STOPPED, UNKNOWN
 from qum.storage import Store, write_json
 from tests.support import temporary_directory
 
-PACKAGE = "system-images;android-35;google_apis;arm64-v8a"
+PACKAGE = f"system-images;android-35;google_apis;{native_abi()}"
 
 
 class FakeAndroidTools(AndroidTools):
@@ -40,7 +40,9 @@ class FakeAndroidTools(AndroidTools):
         if tool == "avdmanager":
             avd = Path(arguments[arguments.index("--path") + 1])
             avd.mkdir(parents=True)
-            (avd / "config.ini").write_text("hw.ramSize=512\nimage.sysdir.1=system-images/android-35/google_apis/arm64-v8a/\n")
+            (avd / "config.ini").write_text(
+                f"hw.ramSize=512\nimage.sysdir.1=system-images/android-35/google_apis/{native_abi()}/\n"
+            )
             self.name = arguments[arguments.index("--name") + 1]
             (Path(env["ANDROID_AVD_HOME"]) / (self.name + ".ini")).write_text(f"path={avd}\n")
             if self.create_error:
@@ -139,15 +141,15 @@ class AndroidModelTest(AndroidFixture):
 
     def test_launch_dns_follows_host_fake_ip(self):
         self.create()
-        with patch("qum.android.host_arch", return_value="aarch64"), \
+        with patch("qum.android.host_arch", return_value="aarch64" if native_abi() == "arm64-v8a" else "x86_64"), \
                 patch("qum.android.host_dns_servers", return_value=["198.18.0.2"]):
             command = self.manager.build_command(self.config, 5554)
         self.assertEqual(command[command.index("-dns-server") + 1], "223.5.5.5,119.29.29.29")
-        with patch("qum.android.host_arch", return_value="aarch64"), \
+        with patch("qum.android.host_arch", return_value="aarch64" if native_abi() == "arm64-v8a" else "x86_64"), \
                 patch("qum.android.host_dns_servers", return_value=["10.0.0.1"]):
             self.assertNotIn("-dns-server", self.manager.build_command(self.config, 5554))
         explicit = replace(self.config, dns_server="192.168.1.1")
-        with patch("qum.android.host_arch", return_value="aarch64"), \
+        with patch("qum.android.host_arch", return_value="aarch64" if native_abi() == "arm64-v8a" else "x86_64"), \
                 patch("qum.android.host_dns_servers", return_value=["198.18.0.2"]):
             command = self.manager.build_command(explicit, 5554)
         self.assertEqual(command[command.index("-dns-server") + 1], "192.168.1.1")
@@ -155,7 +157,7 @@ class AndroidModelTest(AndroidFixture):
     def test_invalid_values(self):
         for changes in ({"id": "../bad"}, {"name": ""}, {"name": "a\nb"}, {"memory_mb": 128},
                         {"cpus": True}, {"width": 0}, {"height": 0}, {"density": 0}, {"gpu": "host;bad"},
-                        {"image": "system-images;android-35;google_apis;x86_64"},
+                        {"image": "system-images;android-35;google_apis;armeabi-v7a"},
                         {"image": "system-images;../../bad;google_apis;arm64-v8a"},
                         {"image": "system-images;android-35;..;arm64-v8a"},
                         {"image": "system-images;android-37..0;google_apis;arm64-v8a"},
@@ -182,14 +184,17 @@ class AndroidModelTest(AndroidFixture):
             self.assertEqual(AndroidTools().root, self.sdk.resolve())
 
     def test_sdk_image_filter_and_version_order(self):
-        for api, arch in ((36, "arm64-v8a"), (9, "arm64-v8a"), (37, "x86_64"),
-                          ("37.0", "arm64-v8a"), ("37.2", "arm64-v8a"), ("37.10", "arm64-v8a"),
-                          ("37..0", "arm64-v8a")):
+        abi = native_abi()
+        other_abi = "x86_64" if abi == "arm64-v8a" else "arm64-v8a"
+        for api, arch in ((36, abi), (9, abi), (37, other_abi),
+                          ("37.0", abi), ("37.2", abi), ("37.10", abi),
+                          ("37..0", abi)):
             path = self.sdk / f"system-images/android-{api}/google_apis/{arch}"
             path.mkdir(parents=True)
             (path / "system.img").touch()
         self.assertEqual([package.split(";")[1] for package in self.tools.installed_images()],
                          ["android-37.10", "android-37.2", "android-37.0", "android-36", "android-35", "android-9"])
+        self.assertEqual(self.tools.installed_images(other_abi), [f"system-images;android-37;google_apis;{other_abi}"])
 
     def test_package_listing_parses_paths_versions_and_duplicates(self):
         rows = parse_package_listing(self.tools.packages + "\n" + self.tools.packages)
@@ -231,7 +236,7 @@ class AndroidModelTest(AndroidFixture):
         config = replace(self.config, image=PACKAGE.replace("android-35", "android-37.0"))
         self.assertEqual(AndroidConfig.from_dict(asdict(config)), config)
         self.assertEqual(self.tools.image_path(config.image),
-                         self.sdk / "system-images/android-37.0/google_apis/arm64-v8a")
+                         self.sdk / f"system-images/android-37.0/google_apis/{native_abi()}")
 
     def test_java_runtime_is_scoped_and_overrideable(self):
         java = "java.exe" if sys.platform == "win32" else "java"
@@ -343,13 +348,15 @@ class AndroidLifecycleTest(AndroidFixture):
 
     def test_build_native_command(self):
         self.create()
-        with patch("qum.android.host_arch", return_value="aarch64"):
+        matching_arch = "aarch64" if native_abi() == "arm64-v8a" else "x86_64"
+        mismatch_arch = "x86_64" if matching_arch == "aarch64" else "aarch64"
+        with patch("qum.android.host_arch", return_value=matching_arch):
             command = self.manager.build_command(self.config, 5554)
         self.assertEqual(command[command.index("-avd") + 1], self.config.avd_name)
         self.assertIn("-no-snapshot", command)
         self.assertEqual(command[command.index("-accel") + 1], "on")
         self.assertNotIn("-wipe-data", command)
-        with patch("qum.android.host_arch", return_value="x86_64"), self.assertRaises(RuntimeError):
+        with patch("qum.android.host_arch", return_value=mismatch_arch), self.assertRaises(RuntimeError):
             self.manager.build_command(self.config, 5554)
 
     def test_api37_hardware_and_command_cannot_understate_ram(self):
@@ -360,7 +367,8 @@ class AndroidLifecycleTest(AndroidFixture):
         self.create()
         hardware = (self.manager.directory(self.config) / "device.avd/config.ini").read_text()
         self.assertIn("hw.ramSize=4096", hardware)
-        with patch("qum.android.host_arch", return_value="aarch64"):
+        matching_arch = "aarch64" if native_abi() == "arm64-v8a" else "x86_64"
+        with patch("qum.android.host_arch", return_value=matching_arch):
             command = self.manager.build_command(self.config, 5554)
         self.assertEqual(command[command.index("-memory") + 1], "4096")
 
@@ -368,8 +376,9 @@ class AndroidLifecycleTest(AndroidFixture):
         self.create()
         process = Mock(pid=os.getpid())
         process.poll.return_value = None
+        matching_arch = "aarch64" if native_abi() == "arm64-v8a" else "x86_64"
         with patch("qum.android.subprocess.Popen", return_value=process) as popen, \
-                patch("qum.android.host_arch", return_value="aarch64"), patch("qum.android.time.sleep"):
+                patch("qum.android.host_arch", return_value=matching_arch), patch("qum.android.time.sleep"):
             self.manager.start(self.config)
         self.assertEqual(popen.call_args.kwargs["env"]["ANDROID_AVD_HOME"], str(self.manager.avd_home))
         self.tools.boot = "0"
