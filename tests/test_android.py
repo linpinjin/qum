@@ -10,7 +10,10 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from qum.android import BOOTING, AndroidConfig, AndroidManager, AndroidTools, parse_package_listing
+from qum.android import (
+    BOOTING, AndroidConfig, AndroidManager, AndroidTools, effective_dns_servers,
+    host_dns_servers, parse_dns_servers, parse_package_listing, uses_fake_ip_dns,
+)
 from qum.manager import RUNNING, STOPPED, UNKNOWN
 from qum.storage import Store, write_json
 from tests.support import temporary_directory
@@ -117,6 +120,38 @@ class AndroidModelTest(AndroidFixture):
         self.assertEqual(android16.memory_mb, 2560)
         self.assertEqual(replace(android16, memory_mb=2048).effective_memory_mb, 2560)
 
+    def test_dns_detection_and_override(self):
+        scutil = ("resolver #1\n  nameserver[0] : 198.18.0.2\n  nameserver[1] : 10.0.0.1\n"
+                  "resolver #2\n  nameserver[0] : fe80::1%en0\n")
+        self.assertEqual(parse_dns_servers(scutil), ["198.18.0.2", "10.0.0.1", "fe80::1"])
+        self.assertEqual(parse_dns_servers("nameserver 192.168.1.1\n# comment\n"), ["192.168.1.1"])
+        self.assertTrue(uses_fake_ip_dns(["198.18.0.2"]))
+        self.assertTrue(uses_fake_ip_dns(["198.19.255.1"]))
+        self.assertFalse(uses_fake_ip_dns(["192.168.1.1", "not-an-ip"]))
+        self.assertEqual(effective_dns_servers(self.config, ["198.18.0.2"]), "223.5.5.5,119.29.29.29")
+        self.assertEqual(effective_dns_servers(self.config, ["192.168.1.1"]), "")
+        self.assertEqual(effective_dns_servers(self.config), effective_dns_servers(self.config, host_dns_servers()))
+        explicit = replace(self.config, dns_server="1.1.1.1, 8.8.8.8")
+        self.assertEqual(effective_dns_servers(explicit, ["198.18.0.2"]), "1.1.1.1,8.8.8.8")
+        self.assertEqual(effective_dns_servers(replace(self.config, dns_server="auto"), ["198.18.0.2"]),
+                         "223.5.5.5,119.29.29.29")
+        self.assertEqual(AndroidConfig.from_dict(asdict(explicit)), explicit)
+
+    def test_launch_dns_follows_host_fake_ip(self):
+        self.create()
+        with patch("qum.android.host_arch", return_value="aarch64"), \
+                patch("qum.android.host_dns_servers", return_value=["198.18.0.2"]):
+            command = self.manager.build_command(self.config, 5554)
+        self.assertEqual(command[command.index("-dns-server") + 1], "223.5.5.5,119.29.29.29")
+        with patch("qum.android.host_arch", return_value="aarch64"), \
+                patch("qum.android.host_dns_servers", return_value=["10.0.0.1"]):
+            self.assertNotIn("-dns-server", self.manager.build_command(self.config, 5554))
+        explicit = replace(self.config, dns_server="192.168.1.1")
+        with patch("qum.android.host_arch", return_value="aarch64"), \
+                patch("qum.android.host_dns_servers", return_value=["198.18.0.2"]):
+            command = self.manager.build_command(explicit, 5554)
+        self.assertEqual(command[command.index("-dns-server") + 1], "192.168.1.1")
+
     def test_invalid_values(self):
         for changes in ({"id": "../bad"}, {"name": ""}, {"name": "a\nb"}, {"memory_mb": 128},
                         {"cpus": True}, {"width": 0}, {"height": 0}, {"density": 0}, {"gpu": "host;bad"},
@@ -125,7 +160,9 @@ class AndroidModelTest(AndroidFixture):
                         {"image": "system-images;android-35;..;arm64-v8a"},
                         {"image": "system-images;android-37..0;google_apis;arm64-v8a"},
                         {"image": "system-images;android-37.;google_apis;arm64-v8a"},
-                        {"image": PACKAGE + ";--evil"}):
+                        {"image": PACKAGE + ";--evil"},
+                        {"dns_server": "1.1.1.1;5"}, {"dns_server": "1.1.1.1,"}, {"dns_server": "dns.example.com"},
+                        {"dns_server": 5}, {"dns_server": "1.1.1.1,8.8.8.8,9.9.9.9,4.4.4.4,5.5.5.5"}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 replace(self.config, **changes).validate()
         with self.assertRaises(ValueError):
@@ -253,6 +290,18 @@ class AndroidLifecycleTest(AndroidFixture):
         self.assertEqual(call[-1], "no\n")
         self.assertNotIn("--force", call[1])
         self.assertEqual(self.manager.status(self.config).state, STOPPED)
+
+    def test_hardware_update_preserves_expanded_disk(self):
+        self.create()
+        path = self.manager.directory(self.config) / "device.avd/config.ini"
+        text = path.read_text()
+        self.assertIn("disk.dataPartition.size=6G", text)
+        path.write_text(text.replace("disk.dataPartition.size=6G", "disk.dataPartition.size=16G"))
+        self.manager.update(replace(self.config, memory_mb=4096))
+        hardware = path.read_text()
+        self.assertIn("disk.dataPartition.size=16G", hardware)
+        self.assertEqual(hardware.count("disk.dataPartition.size="), 1)
+        self.assertIn("hw.ramSize=4096", hardware)
 
     def test_create_failure_cleans_only_own_files(self):
         self.tools.create_error = True

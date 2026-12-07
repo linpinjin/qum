@@ -1,6 +1,7 @@
 """Official Android Emulator backend. Only QUM-owned ARM64 AVDs are managed."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -23,6 +24,69 @@ from .storage import Store, managed_jdk_home, write_json
 
 BOOTING = "Android 启动中"
 IMAGE_PATTERN = re.compile(r"system-images;android-[0-9]+(?:\.[0-9]+)*;[A-Za-z0-9][A-Za-z0-9_.-]*;arm64-v8a\Z")
+# Clash, Surge, Shadowrocket and other TUN proxy clients answer DNS with
+# addresses from 198.18.0.0/15 ("fake-IP"). Those mappings are recycled while
+# an app keeps its own DNS cache, so a guest that used them connects to the
+# wrong backend later. Real resolvers keep the guest on stable addresses.
+FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+FALLBACK_DNS_SERVERS = ("223.5.5.5", "119.29.29.29")
+DNS_PATTERN = re.compile(r"[0-9A-Za-z:.]+(?:\s*,\s*[0-9A-Za-z:.]+){0,3}\Z")
+_HOST_DNS = {"at": 0.0, "servers": None}
+
+
+def parse_dns_servers(text):
+    """Return the IP addresses listed by `scutil --dns` or resolv.conf."""
+    servers = []
+    for line in (text or "").splitlines():
+        match = re.search(r"nameserver\[\d+\]\s*:\s*([0-9A-Fa-f:.]+)", line)
+        if not match:
+            match = re.match(r"\s*nameserver\s+([0-9A-Fa-f:.]+)", line)
+        if match:
+            servers.append(match.group(1))
+    return servers
+
+
+def host_dns_servers(refresh=False):
+    """Best-effort host resolver list; an empty list means "unknown"."""
+    cached = _HOST_DNS
+    if not refresh and cached["servers"] is not None and time.monotonic() - cached["at"] < 60:
+        return cached["servers"]
+    servers = []
+    try:
+        if sys.platform == "darwin":
+            completed = subprocess.run(["scutil", "--dns"], capture_output=True, text=True, timeout=4)
+            servers = parse_dns_servers(completed.stdout)
+        else:
+            servers = parse_dns_servers(Path("/etc/resolv.conf").read_text(encoding="utf-8", errors="replace"))
+    except (OSError, subprocess.SubprocessError):
+        servers = []
+    _HOST_DNS.update(at=time.monotonic(), servers=servers)
+    return servers
+
+
+def uses_fake_ip_dns(servers):
+    for server in servers:
+        try:
+            if ipaddress.ip_address(server.split("%", 1)[0]) in FAKE_IP_NETWORK:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def effective_dns_servers(config, host_servers=None):
+    """Return the value for `emulator -dns-server`, or "" to keep host DNS."""
+    explicit = (getattr(config, "dns_server", "") or "").strip()
+    if explicit and explicit.lower() != "auto":
+        return ",".join(server.strip() for server in explicit.split(","))
+    servers = host_dns_servers() if host_servers is None else host_servers
+    if uses_fake_ip_dns(servers):
+        return ",".join(FALLBACK_DNS_SERVERS)
+    return ""
+
+
+def dns_argument(value):
+    return ["-dns-server", value] if value else []
 
 
 class AndroidIdentityError(RuntimeError):
@@ -119,6 +183,7 @@ class AndroidConfig:
     height: int = 1280
     density: int = 320
     gpu: str = "auto"
+    dns_server: str = ""
 
     @classmethod
     def new(cls, name="Android ARM64", image=""):
@@ -180,6 +245,18 @@ class AndroidConfig:
                 raise ValueError(f"{label}必须在 {low}–{high} 之间")
         if self.gpu not in ("auto", "software"):
             raise ValueError("无效的 GPU 模式")
+        dns = self.dns_server
+        if not isinstance(dns, str):
+            raise ValueError("DNS 必须是最多 4 个逗号分隔的 IP 地址（留空自动检测）")
+        dns = dns.strip()
+        if dns and not DNS_PATTERN.fullmatch(dns):
+            raise ValueError("DNS 必须是最多 4 个逗号分隔的 IP 地址（留空自动检测）")
+        if dns and dns.lower() != "auto":
+            for server in dns.split(","):
+                try:
+                    ipaddress.ip_address(server.strip())
+                except ValueError:
+                    raise ValueError(f"DNS 地址无效：{server.strip()}") from None
 
 
 class AndroidTools:
@@ -369,6 +446,7 @@ class AndroidManager:
         self.processes = {}
         self.warnings = []
         self.failures = {}
+        self._direct_net_last_attempt = 0.0
 
     def directory(self, config):
         config.validate()
@@ -402,9 +480,13 @@ class AndroidManager:
             "hw.gpu.enabled": "yes", "hw.gpu.mode": config.gpu,
             "hw.sdCard": "no", "hw.audioInput": "no", "hw.camera.back": "none",
             "hw.camera.front": "none", "showDeviceFrame": "no", "skin.dynamic": "yes",
-            "skin.name": f"{config.width}x{config.height}", "disk.dataPartition.size": "6G",
+            "skin.name": f"{config.width}x{config.height}",
             "AvdId": config.avd_name, "avd.ini.displayname": config.name,
         }
+        # The AVD owns its disk capacity. Never reset an expanded disk to 6G
+        # when changing unrelated settings such as RAM, resolution or GPU.
+        if not any(line.split("=", 1)[0].strip() == "disk.dataPartition.size" for line in lines):
+            values["disk.dataPartition.size"] = "6G"
         lines = [line for line in lines if line.split("=", 1)[0].strip() not in values]
         lines.extend(f"{key}={value}" for key, value in values.items())
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -477,7 +559,10 @@ class AndroidManager:
             try:
                 self._verify(config, runtime)
                 completed = self._adb(runtime, ["shell", "getprop", "sys.boot_completed"])
-                return VMStatus(RUNNING if completed.strip() == "1" else BOOTING)
+                if completed.strip() == "1":
+                    self._maybe_ensure_direct_net()
+                    return VMStatus(RUNNING)
+                return VMStatus(BOOTING)
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 if not pid_alive(runtime["pid"]):
                     self._cleanup(config)
@@ -485,6 +570,46 @@ class AndroidManager:
                 age = time.time() - runtime.get("started", 0) if isinstance(runtime.get("started"), (float, int)) else 999
                 state = BOOTING if age < 180 and not isinstance(exc, AndroidIdentityError) else UNKNOWN
                 return VMStatus(state, str(exc))
+
+    def _maybe_ensure_direct_net(self):
+        if (sys.platform != "darwin" or type(self.tools) is not AndroidTools
+                or os.environ.get("QUM_DISABLE_DIRECT_NET") == "1"):
+            return
+        root = Path(__file__).resolve().parent.parent
+        script = root / "scripts" / "android_direct_net.py"
+        tunnel_bin = root / "tools" / "hev-socks5-tunnel" / "hev-socks5-tunnel-android-arm64-v8a"
+        if not (script.is_file() and tunnel_bin.is_file()):
+            return
+        for pid_file in (
+            Path.home() / "Library" / "Application Support" / "QUM" / "direct_net" / "android_direct_net.pid",
+            root / "temp" / "android_direct_net.pid",
+        ):
+            if pid_file.is_file():
+                try:
+                    if pid_alive(int(pid_file.read_text(encoding="utf-8").strip())):
+                        return
+                except (OSError, ValueError):
+                    pass
+        now = time.monotonic()
+        if now - self._direct_net_last_attempt < 15:
+            return
+        self._direct_net_last_attempt = now
+        try:
+            adb_path = str(self.tools.find("adb"))
+        except FileNotFoundError:
+            return
+
+        def _launch():
+            env = dict(os.environ)
+            temp_dir = root / "temp"
+            env.setdefault("PYTHONPYCACHEPREFIX", str(temp_dir / "pycache"))
+            env.setdefault("TMPDIR", str(temp_dir))
+            subprocess.run(
+                [sys.executable, "-m", "scripts.android_direct_net", "--adb", adb_path, "--start-bg"],
+                cwd=str(root), env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+            )
+
+        threading.Thread(target=_launch, name="qum-direct-net", daemon=True).start()
 
     def _require_stopped(self, config):
         if self.status(config).state not in (STOPPED, ERROR):
@@ -519,7 +644,8 @@ class AndroidManager:
         return [str(self.tools.find("emulator")), "-avd", config.avd_name,
                 "-port", str(port), "-memory", str(config.effective_memory_mb), "-cores", str(config.cpus),
                 "-gpu", config.gpu, "-accel", "on", "-no-snapshot", "-no-boot-anim",
-                "-camera-back", "none", "-camera-front", "none", "-no-audio"]
+                "-camera-back", "none", "-camera-front", "none", "-no-audio",
+                *(dns_argument(effective_dns_servers(config)))]
 
     def start(self, config):
         with self.lock:

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QSpinBox, QSplitter, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from .android import BOOTING, AndroidConfig, AndroidManager, AndroidTools
+from .android import BOOTING, AndroidConfig, AndroidManager, AndroidTools, effective_dns_servers, host_dns_servers
 from .apk_list import APKListWidget, choose_apk_destination
 from .manager import ERROR, RUNNING, STOPPED, UNKNOWN, VMStatus
 
@@ -61,9 +61,12 @@ class AndroidDialog(QDialog):
         self.gpu.addItem("自动（推荐）", "auto")
         self.gpu.addItem("软件渲染（图形故障时尝试）", "software")
         self.gpu.setCurrentIndex(max(0, self.gpu.findData(self.config.gpu)))
+        self.dns = QLineEdit(self.config.dns_server)
+        self.dns.setPlaceholderText("自动（宿主使用代理 fake-IP 时改走公共 DNS）")
         for label, widget in (("设备名称", self.name), ("ARM64 系统镜像", self.image),
                               ("内存", self.memory), ("CPU", self.cpus), ("宽度", self.width),
-                              ("高度", self.height), ("屏幕密度", self.density), ("GPU", self.gpu)):
+                              ("高度", self.height), ("屏幕密度", self.density), ("GPU", self.gpu),
+                              ("DNS", self.dns)):
             form.addRow(label, widget)
         layout.addLayout(form)
         hint = QLabel(
@@ -71,6 +74,7 @@ class AndroidDialog(QDialog):
             "设备数据独立保存；默认 6 GiB 数据分区，每次冷启动，不自动加载或保存快照。\n"
             "首版面向 Apple Silicon。摄像头、录音和音频默认关闭；不会自动安装 Google Play。\n"
             "当前引擎：API 37 及以上至少 4096 MiB，API 36 至少 2560 MiB；更小的设置会被自动提高。"
+            f"\nDNS 留空时为自动：{self.dns_hint()}。可用逗号分隔最多 4 个服务器。"
         )
         hint.setWordWrap(True)
         hint.setObjectName("muted")
@@ -82,6 +86,10 @@ class AndroidDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def dns_hint(self):
+        value = effective_dns_servers(self.config, host_dns_servers())
+        return f"使用 {value}" if value else "跟随宿主 DNS"
+
     def update_memory_bounds(self, image):
         selected = replace(self.config, image=image)
         self.memory.setMinimum(selected.minimum_memory_mb)
@@ -89,7 +97,8 @@ class AndroidDialog(QDialog):
     def save(self):
         config = replace(self.config, name=self.name.text().strip(), image=self.image.currentText(),
                          memory_mb=self.memory.value(), cpus=self.cpus.value(), width=self.width.value(),
-                         height=self.height.value(), density=self.density.value(), gpu=self.gpu.currentData())
+                         height=self.height.value(), density=self.density.value(), gpu=self.gpu.currentData(),
+                         dns_server=self.dns.text().strip())
         try:
             config.validate()
         except ValueError as exc:
@@ -286,10 +295,11 @@ class AndroidPanel(QWidget):
         self.refresh_button.setEnabled(not self.busy)
         self.title.setText(config.name if config else "准备 Android 环境")
         self.status_label.setText(state.state if config else "安装 SDK 与 ARM64 系统镜像后创建设备")
+        dns = effective_dns_servers(config, host_dns_servers()) if config else ""
         self.details.setText(
             f"系统镜像    {config.image}\n\n内存        {config.effective_memory_mb} MiB\n\n"
             f"CPU         {config.cpus} 核\n\n屏幕        {config.width} × {config.height} · {config.density} dpi\n\n"
-            f"GPU         {config.gpu}\n\nAVD         {config.avd_name}"
+            f"GPU         {config.gpu}\n\nDNS         {dns or '跟随宿主'}\n\nAVD         {config.avd_name}"
             if config else
             "1. 安装 Android Studio，打开 SDK Manager。\n\n"
             "2. 安装 Android Emulator、Platform-Tools、Command-line Tools (latest)。\n\n"
@@ -303,6 +313,9 @@ class AndroidPanel(QWidget):
                             "降低 CPU、分辨率不能取消这一内存下限；Android 16 在当前引擎下最低 2.5 GiB，比 API 37 更轻。")
         if config and config.memory_mb < config.minimum_memory_mb:
             warnings.append(f"旧配置请求 {config.memory_mb} MiB，但有效配置为 {config.effective_memory_mb} MiB。")
+        if config and dns and not config.dns_server:
+            warnings.append(f"宿主 DNS 属于代理软件的 fake-IP 段（198.18.0.0/15），伪地址会被回收复用，"
+                            f"游戏/下载容易连到错误地址。QUM 已让 Emulator 使用 {dns}；可在设备配置的 DNS 中覆盖。")
         if not config:
             warnings.append("Google Play、DRM 与部分游戏的兼容性不保证。")
         self.warning.setText("\n".join(warnings))
