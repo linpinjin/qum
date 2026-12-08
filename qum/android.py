@@ -114,6 +114,59 @@ def dns_argument(value):
     return ["-dns-server", value] if value else []
 
 
+def windows_batch_command(command):
+    """Quote arguments containing cmd.exe delimiters (such as ';') for .bat/.cmd files on Windows."""
+    items = [str(part) for part in command]
+    if sys.platform != "win32" or not items or not items[0].lower().endswith((".bat", ".cmd")):
+        return items
+    parts = []
+    for text in items:
+        if not text or any(ch in text for ch in ' \t";&|<>^,'):
+            parts.append('"' + text.replace('"', '\\"') + '"')
+        else:
+            parts.append(text)
+    return " ".join(parts)
+
+
+def _concise_emulator_log(text: str) -> str:
+    """Extract key error lines from emulator output, dropping verbose INFO noise."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for index, line in enumerate(lines):
+        if re.match(r"^(?:ERROR|FATAL)\b", line):
+            relevant = [item for item in lines[index:] if not re.match(r"^INFO\b", item)]
+            cleaned = [re.sub(r"^(?:ERROR|FATAL)\s*\|\s*", "", item) for item in relevant[:8]]
+            return "\n".join(cleaned)
+    filtered = [line for line in lines if "Ignore IPv6 address:" not in line]
+    return "\n".join((filtered or lines)[-8:])
+
+
+def format_emulator_failure(detail: str) -> str:
+    """Return concise, actionable guidance for Emulator startup failures."""
+    text = (detail or "").strip()
+    if not text:
+        return ""
+    lower = text.lower()
+    if (
+        "android emulator hypervisor driver is not installed" in lower
+        or "requires hardware acceleration" in lower
+        or ("whpx" in lower and "not installed" in lower)
+    ):
+        summary = _concise_emulator_log(text)
+        hint = (
+            "\n\n【解决建议：Windows 缺少硬件虚拟化加速】\n"
+            "x86_64 Android 模拟器需要启用硬件虚拟化加速（二选一，需管理员权限）：\n"
+            "1. 推荐（系统自带）：按 Win+R 运行 optionalfeatures，勾选「Windows 虚拟机监控程序平台」并重启电脑；\n"
+            "   或以管理员身份运行：dism /Online /Enable-Feature /FeatureName:HypervisorPlatform /All\n"
+            "2. 或安装 AEHD 驱动：在 Android Studio → SDK Manager → SDK Tools 中安装\n"
+            "   Android Emulator hypervisor driver (installer)。\n"
+            "完成后可执行 emulator -accel-check 确认，再重新启动设备。"
+        )
+        return summary if "【解决建议：Windows 缺少硬件虚拟化加速】" in summary else summary + hint
+    if re.search(r"^(?:INFO|WARNING|ERROR|FATAL)\s*\|", text, re.M):
+        return _concise_emulator_log(text)
+    return text
+
+
 class AndroidIdentityError(RuntimeError):
     pass
 
@@ -204,6 +257,7 @@ class AndroidConfig:
     image: str
     memory_mb: int = 2048
     cpus: int = 2
+    disk_gb: int = 16
     width: int = 720
     height: int = 1280
     density: int = 320
@@ -265,6 +319,7 @@ class AndroidConfig:
             raise ValueError("请选择已安装的原生架构（arm64-v8a / x86_64）Android 系统镜像")
         for value, low, high, label in (
             (self.memory_mb, 512, 32768, "内存 MiB"), (self.cpus, 1, 32, "CPU 数量"),
+            (self.disk_gb, 2, 512, "磁盘空间 GiB"),
             (self.width, 240, 3840, "屏幕宽度"), (self.height, 320, 3840, "屏幕高度"),
             (self.density, 120, 640, "屏幕密度"),
         ):
@@ -424,7 +479,7 @@ class AndroidTools:
                 self._adb_started = True
             arguments = ["-H", "127.0.0.1", "-P", "5037", *arguments]
         result = subprocess.run(
-            [str(self.find(tool)), *arguments], env=env, input=input_text,
+            windows_batch_command([str(self.find(tool)), *arguments]), env=env, input=input_text,
             capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
         )
         if result.returncode:
@@ -519,10 +574,10 @@ class AndroidManager:
             "skin.name": f"{config.width}x{config.height}",
             "AvdId": config.avd_name, "avd.ini.displayname": config.name,
         }
-        # The AVD owns its disk capacity. Never reset an expanded disk to 6G
+        # The AVD owns its disk capacity. Never reset an expanded disk
         # when changing unrelated settings such as RAM, resolution or GPU.
         if not any(line.split("=", 1)[0].strip() == "disk.dataPartition.size" for line in lines):
-            values["disk.dataPartition.size"] = "6G"
+            values["disk.dataPartition.size"] = f"{config.disk_gb}G"
         lines = [line for line in lines if line.split("=", 1)[0].strip() not in values]
         lines.extend(f"{key}={value}" for key, value in values.items())
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -589,7 +644,7 @@ class AndroidManager:
                 self.processes.pop(config.id, None)
                 self._cleanup(config)
                 if code:
-                    self.failures[config.id] = self.log_tail(config)
+                    self.failures[config.id] = format_emulator_failure(self.log_tail(config))
                     return VMStatus(ERROR, self.failures[config.id])
                 return VMStatus(STOPPED)
             try:
@@ -710,7 +765,7 @@ class AndroidManager:
             time.sleep(0.35)
             if process.poll() is not None:
                 state = self.status(config)
-                raise RuntimeError(state.detail or self.log_tail(config))
+                raise RuntimeError(state.detail or format_emulator_failure(self.log_tail(config)))
 
     def _terminate_owned(self, config):
         process = self.processes.pop(config.id, None)
@@ -795,6 +850,8 @@ class AndroidManager:
             previous = AndroidConfig.from_dict(json.loads((self.directory(config) / "config.json").read_text(encoding="utf-8")))
             if config.image != previous.image:
                 raise ValueError("已有 AVD 不能切换系统镜像，请创建新设备")
+            if config.disk_gb != previous.disk_gb:
+                raise ValueError("已有 AVD 不能直接修改磁盘空间，请创建新设备")
             self._hardware(config)
             write_json(self.directory(config) / "config.json", asdict(config))
 

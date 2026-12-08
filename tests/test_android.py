@@ -12,7 +12,8 @@ from unittest.mock import Mock, patch
 
 from qum.android import (
     BOOTING, AndroidConfig, AndroidManager, AndroidTools, effective_dns_servers,
-    host_dns_servers, native_abi, parse_dns_servers, parse_package_listing, uses_fake_ip_dns,
+    format_emulator_failure, host_dns_servers, native_abi, parse_dns_servers,
+    parse_package_listing, uses_fake_ip_dns, windows_batch_command,
 )
 from qum.manager import RUNNING, STOPPED, UNKNOWN
 from qum.storage import Store, write_json
@@ -235,6 +236,15 @@ class AndroidModelTest(AndroidFixture):
         self.assertNotIn("shell", run.call_args.kwargs)
         self.assertEqual(run.call_args_list[0].args[0][1:], ["-P", "5037", "start-server"])
 
+    def test_windows_batch_command_quotes_semicolons(self):
+        command = ["C:/Sdk/cmdline-tools/latest/bin/sdkmanager.bat", "--install", "system-images;android-35;default;x86_64"]
+        with patch("qum.android.sys.platform", "win32"):
+            formatted = windows_batch_command(command)
+        self.assertIsInstance(formatted, str)
+        self.assertIn('"system-images;android-35;default;x86_64"', formatted)
+        with patch("qum.android.sys.platform", "darwin"):
+            self.assertEqual(windows_batch_command(command), command)
+
     def test_dotted_api_roundtrip(self):
         config = replace(self.config, image=PACKAGE.replace("android-35", "android-37.0"))
         self.assertEqual(AndroidConfig.from_dict(asdict(config)), config)
@@ -293,6 +303,7 @@ class AndroidLifecycleTest(AndroidFixture):
         self.assertIn("hw.ramSize=2048", hardware)
         self.assertEqual(hardware.count("hw.ramSize="), 1)
         self.assertIn("hw.camera.back=none", hardware)
+        self.assertIn("disk.dataPartition.size=16G", hardware)
         call = self.tools.calls[0]
         self.assertEqual(call[0], "avdmanager")
         self.assertEqual(call[-1], "no\n")
@@ -303,13 +314,21 @@ class AndroidLifecycleTest(AndroidFixture):
         self.create()
         path = self.manager.directory(self.config) / "device.avd/config.ini"
         text = path.read_text()
-        self.assertIn("disk.dataPartition.size=6G", text)
-        path.write_text(text.replace("disk.dataPartition.size=6G", "disk.dataPartition.size=16G"))
+        self.assertIn("disk.dataPartition.size=16G", text)
+        path.write_text(text.replace("disk.dataPartition.size=16G", "disk.dataPartition.size=32G"))
         self.manager.update(replace(self.config, memory_mb=4096))
         hardware = path.read_text()
-        self.assertIn("disk.dataPartition.size=16G", hardware)
+        self.assertIn("disk.dataPartition.size=32G", hardware)
         self.assertEqual(hardware.count("disk.dataPartition.size="), 1)
         self.assertIn("hw.ramSize=4096", hardware)
+
+    def test_custom_disk_size_on_create_and_cannot_change_on_update(self):
+        custom = replace(AndroidConfig.new(image=PACKAGE), disk_gb=64)
+        self.manager.create(custom)
+        hardware = (self.manager.directory(custom) / "device.avd/config.ini").read_text()
+        self.assertIn("disk.dataPartition.size=64G", hardware)
+        with self.assertRaises(ValueError):
+            self.manager.update(replace(custom, disk_gb=32))
 
     def test_create_failure_cleans_only_own_files(self):
         self.tools.create_error = True
@@ -522,6 +541,35 @@ class AndroidLifecycleTest(AndroidFixture):
         self.create()
         (self.manager.directory(self.config) / "emulator.log").write_bytes(b"x" * 32000)
         self.assertEqual(len(self.manager.log_tail(self.config)), 16000)
+
+    def test_missing_hypervisor_failure_appends_solution(self):
+        self.create()
+        log_path = self.manager.directory(self.config) / "emulator.log"
+        process = Mock(pid=os.getpid())
+
+        def fake_poll():
+            log_path.write_text(
+                "INFO | Android emulator version 37.3.10.0\n"
+                "INFO | Ignore IPv6 address: 10de:3902::10de:3902:0:0\n"
+                "ERROR | x86_64 emulation currently requires hardware acceleration!\n"
+                "CPU acceleration status: Android Emulator hypervisor driver is not installed on this machine\n",
+                encoding="utf-8",
+            )
+            return 1
+
+        process.poll.side_effect = fake_poll
+        matching_arch = "aarch64" if native_abi() == "arm64-v8a" else "x86_64"
+        with patch("qum.android.subprocess.Popen", return_value=process), \
+                patch("qum.android.host_arch", return_value=matching_arch), patch("qum.android.time.sleep"):
+            with self.assertRaises(RuntimeError) as ctx:
+                self.manager.start(self.config)
+        message = str(ctx.exception)
+        self.assertNotIn("Ignore IPv6 address", message)
+        self.assertNotIn("Android emulator version", message)
+        self.assertIn("Windows 虚拟机监控程序平台", message)
+        self.assertIn("HypervisorPlatform", message)
+        self.assertIn("Android Emulator hypervisor driver", message)
+        self.assertEqual(format_emulator_failure("normal exit"), "normal exit")
 
     @unittest.skipIf(sys.platform == "win32", "Symlinks require extra permissions")
     def test_device_symlink_refused(self):

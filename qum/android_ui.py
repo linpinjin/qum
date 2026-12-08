@@ -57,6 +57,9 @@ class AndroidDialog(QDialog):
         self.memory = number(self.config.minimum_memory_mb, 32768, self.config.effective_memory_mb, " MiB")
         self.image.currentTextChanged.connect(self.update_memory_bounds)
         self.cpus = number(1, 32, self.config.cpus)
+        self.disk_gb = number(2, 512, self.config.disk_gb, " GiB")
+        if config:
+            self.disk_gb.setEnabled(False)
         self.width = number(240, 3840, self.config.width, " px")
         self.height = number(320, 3840, self.config.height, " px")
         self.density = number(120, 640, self.config.density, " dpi")
@@ -85,14 +88,14 @@ class AndroidDialog(QDialog):
         dns_layout.addWidget(self.dns_mode)
         dns_layout.addWidget(self.dns)
         for label, widget in (("设备名称", self.name), (f"{native_arch_label()} 系统镜像", self.image),
-                              ("内存", self.memory), ("CPU", self.cpus), ("宽度", self.width),
-                              ("高度", self.height), ("屏幕密度", self.density), ("GPU", self.gpu),
-                              ("DNS", dns_box)):
+                              ("内存", self.memory), ("CPU", self.cpus), ("磁盘空间", self.disk_gb),
+                              ("宽度", self.width), ("高度", self.height), ("屏幕密度", self.density),
+                              ("GPU", self.gpu), ("DNS", dns_box)):
             form.addRow(label, widget)
         layout.addLayout(form)
         hint = QLabel(
             f"使用官方 SDK 中已安装的 {native_abi()} 镜像，不使用 ISO 或手机刷机包。\n"
-            "设备数据独立保存；默认 6 GiB 数据分区，每次冷启动，不自动加载或保存快照。\n"
+            "设备数据独立保存；默认 16 GiB 数据分区（创建时可自定义），每次冷启动，不自动加载或保存快照。\n"
             "仅支持宿主原生架构（ARM64 宿主运行 arm64-v8a，x86_64 宿主运行 x86_64）。摄像头、录音和音频默认关闭；不会自动安装 Google Play。\n"
             "当前引擎：API 37 及以上至少 4096 MiB，API 36 至少 2560 MiB；更小的设置会被自动提高。"
             f"\nDNS 选择自动时：{self.dns_hint()}。"
@@ -128,9 +131,9 @@ class AndroidDialog(QDialog):
             QMessageBox.warning(self, "Android 配置无效", "请填写自定义 DNS，或改选其他 DNS 模式")
             return
         config = replace(self.config, name=self.name.text().strip(), image=self.image.currentText(),
-                         memory_mb=self.memory.value(), cpus=self.cpus.value(), width=self.width.value(),
-                         height=self.height.value(), density=self.density.value(), gpu=self.gpu.currentData(),
-                         dns_server=self.dns_value())
+                         memory_mb=self.memory.value(), cpus=self.cpus.value(), disk_gb=self.disk_gb.value(),
+                         width=self.width.value(), height=self.height.value(), density=self.density.value(),
+                         gpu=self.gpu.currentData(), dns_server=self.dns_value())
         try:
             config.validate()
         except ValueError as exc:
@@ -330,7 +333,8 @@ class AndroidPanel(QWidget):
         dns = effective_dns_servers(config, host_dns_servers()) if config else ""
         self.details.setText(
             f"系统镜像    {config.image}\n\n内存        {config.effective_memory_mb} MiB\n\n"
-            f"CPU         {config.cpus} 核\n\n屏幕        {config.width} × {config.height} · {config.density} dpi\n\n"
+            f"CPU         {config.cpus} 核\n\n磁盘        {config.disk_gb} GiB\n\n"
+            f"屏幕        {config.width} × {config.height} · {config.density} dpi\n\n"
             f"GPU         {config.gpu}\n\nDNS         {dns or '跟随宿主'}\n\nAVD         {config.avd_name}"
             if config else
             "1. 安装 Android Studio，打开 SDK Manager（或使用「设置 → 运行环境…」一键安装）。\n\n"
@@ -374,7 +378,7 @@ class AndroidPanel(QWidget):
                 if failure:
                     failure(error)
                 else:
-                    QMessageBox.warning(self, "Android 操作失败", error)
+                    QMessageBox.warning(self, "Android 操作失败", error[-1500:])
             else:
                 self.message.setText(label + "完成")
                 if success:

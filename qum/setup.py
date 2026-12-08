@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from .android import AndroidTools, native_abi, native_arch_label
+from .android import AndroidTools, native_abi, native_arch_label, windows_batch_command
 from .real_device import RealDeviceManager
 from .storage import default_home, managed_jdk_home
 
@@ -292,7 +292,7 @@ def extract_tar(archive: Path, destination: Path, ctx: Context) -> None:
 def run_streaming(ctx: Context, command: list, env: Optional[dict] = None, stdin_text: str = "") -> None:
     ctx.log("$ " + " ".join(str(part) for part in command))
     ctx.progress(0, 0)
-    process = subprocess.Popen([str(part) for part in command],
+    process = subprocess.Popen(windows_batch_command(command),
                                stdin=subprocess.PIPE if stdin_text else subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                encoding="utf-8", errors="replace", env=env)
