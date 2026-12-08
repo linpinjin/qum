@@ -397,7 +397,7 @@ class AndroidPanel(QWidget):
         def done(result):
             text, self.images = result
             self.diagnostics.setPlainText(text)
-            self.environment_label.setText(f"SDK：{self.manager.tools.root or '未找到，请选择 SDK'}   ·   已安装 {native_arch_label()} 镜像：{len(self.images)} 个")
+            self.environment_label.setText(f"SDK：{self.manager.tools.root or '未找到，请选择 SDK'}   ·   SDK 中可用 {native_arch_label()} 镜像：{len(self.images)} 个")
 
         self.operate("检查 SDK", self.manager.tools.diagnostics, done)
 

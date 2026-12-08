@@ -416,6 +416,20 @@ class AndroidLifecycleTest(AndroidFixture):
         process.terminate.assert_called_once()
         self.assertEqual(self.manager.status(self.config).state, STOPPED)
 
+    def test_launcher_exit_zero_keeps_running_emulator(self):
+        # Windows emulator.exe is a launcher that exits 0 after spawning qemu.
+        self.create()
+        process = Mock(pid=2**22 + 12345)
+        process.poll.return_value = None
+        matching_arch = "aarch64" if native_abi() == "arm64-v8a" else "x86_64"
+        with patch("qum.android.subprocess.Popen", return_value=process), \
+                patch("qum.android.host_arch", return_value=matching_arch), patch("qum.android.time.sleep"):
+            self.manager.start(self.config)
+        process.poll.return_value = 0
+        self.tools.boot = "1"
+        self.assertEqual(self.manager.status(self.config).state, RUNNING)
+        self.assertEqual(self.manager.status(self.config).state, RUNNING)
+
     def test_recover_identity_and_reboot(self):
         self.create()
         self.runtime()

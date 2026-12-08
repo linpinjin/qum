@@ -233,12 +233,31 @@ class MainWindow(QMainWindow):
         event.accept()
 
 
+APP_USER_MODEL_ID = "QUM.Desktop"
+
+
 def icon_path() -> Path:
-    return Path(__file__).resolve().parent / "assets" / "qum-icon.svg"
+    assets = Path(__file__).resolve().parent / "assets"
+    # Windows 任务栏需要多尺寸 .ico；SVG 依赖 Qt 的 svg 图像插件，缩小后也容易模糊。
+    if sys.platform == "win32" and (assets / "qum.ico").is_file():
+        return assets / "qum.ico"
+    return assets / "qum-icon.svg"
+
+
+def set_windows_app_id() -> None:
+    """用独立的 AppUserModelID，避免任务栏把窗口归到 python.exe 下并显示 Python 图标。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except (AttributeError, OSError):
+        pass
 
 
 def main() -> int:
     real_devices_workspace = "--devices" in sys.argv[1:]
+    set_windows_app_id()
     app = QApplication([arg for arg in sys.argv if arg not in ("--android", "--devices")])
     app.setWindowIcon(QIcon(str(icon_path())))
     app.setApplicationName("QUM")

@@ -535,6 +535,8 @@ class AndroidManager:
         self.avd_home.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.processes = {}
+        self.handoff = set()  # launcher exited 0 after handing off to the real emulator process
+        self.online = set()  # devices whose adb identity was verified at least once
         self.warnings = []
         self.failures = {}
         self._direct_net_last_attempt = 0.0
@@ -642,23 +644,29 @@ class AndroidManager:
             code = process.poll() if process else None
             if process and code is not None:
                 self.processes.pop(config.id, None)
-                self._cleanup(config)
                 if code:
+                    self._cleanup(config)
                     self.failures[config.id] = format_emulator_failure(self.log_tail(config))
                     return VMStatus(ERROR, self.failures[config.id])
-                return VMStatus(STOPPED)
+                # Windows emulator.exe is only a launcher: it spawns qemu and exits 0.
+                # Keep the runtime record and track the real instance through adb.
+                self.handoff.add(config.id)
             try:
                 self._verify(config, runtime)
+                self.online.add(config.id)
                 completed = self._adb(runtime, ["shell", "getprop", "sys.boot_completed"])
                 if completed.strip() == "1":
                     self._maybe_ensure_direct_net()
                     return VMStatus(RUNNING)
                 return VMStatus(BOOTING)
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
-                if not pid_alive(runtime["pid"]):
+                age = time.time() - runtime.get("started", 0) if isinstance(runtime.get("started"), (float, int)) else 999
+                launching = config.id in self.handoff and config.id not in self.online and age < 180
+                if not pid_alive(runtime["pid"]) and not launching:
+                    self.handoff.discard(config.id)
+                    self.online.discard(config.id)
                     self._cleanup(config)
                     return VMStatus(STOPPED)
-                age = time.time() - runtime.get("started", 0) if isinstance(runtime.get("started"), (float, int)) else 999
                 state = BOOTING if age < 180 and not isinstance(exc, AndroidIdentityError) else UNKNOWN
                 return VMStatus(state, str(exc))
 
