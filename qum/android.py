@@ -100,6 +100,8 @@ def uses_fake_ip_dns(servers):
 def effective_dns_servers(config, host_servers=None):
     """Return the value for `emulator -dns-server`, or "" to keep host DNS."""
     explicit = (getattr(config, "dns_server", "") or "").strip()
+    if explicit.lower() == "host":
+        return ""  # never pass -dns-server; use the host resolver as-is
     if explicit and explicit.lower() != "auto":
         return ",".join(server.strip() for server in explicit.split(","))
     servers = host_dns_servers() if host_servers is None else host_servers
@@ -276,7 +278,7 @@ class AndroidConfig:
         dns = dns.strip()
         if dns and not DNS_PATTERN.fullmatch(dns):
             raise ValueError("DNS 必须是最多 4 个逗号分隔的 IP 地址（留空自动检测）")
-        if dns and dns.lower() != "auto":
+        if dns and dns.lower() not in ("auto", "host"):
             for server in dns.split(","):
                 try:
                     ipaddress.ip_address(server.strip())

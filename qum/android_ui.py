@@ -64,12 +64,30 @@ class AndroidDialog(QDialog):
         self.gpu.addItem("自动（推荐）", "auto")
         self.gpu.addItem("软件渲染（图形故障时尝试）", "software")
         self.gpu.setCurrentIndex(max(0, self.gpu.findData(self.config.gpu)))
-        self.dns = QLineEdit(self.config.dns_server)
-        self.dns.setPlaceholderText("自动（宿主使用代理 fake-IP 时改走公共 DNS）")
+        self.dns_mode = QComboBox()
+        self.dns_mode.addItem("自动（默认：宿主使用代理 fake-IP 时改走公共 DNS）", "auto")
+        self.dns_mode.addItem("跟随宿主 DNS（不传 -dns-server）", "host")
+        self.dns_mode.addItem("自定义…", "custom")
+        self.dns = QLineEdit()
+        self.dns.setPlaceholderText("最多 4 个 IP，逗号分隔，如 1.1.1.1,8.8.8.8")
+        current = (self.config.dns_server or "").strip()
+        if current.lower() == "host":
+            self.dns_mode.setCurrentIndex(1)
+        elif current and current.lower() != "auto":
+            self.dns_mode.setCurrentIndex(2)
+            self.dns.setText(current)
+        self.dns.setEnabled(self.dns_mode.currentData() == "custom")
+        self.dns_mode.currentIndexChanged.connect(
+            lambda _=0: self.dns.setEnabled(self.dns_mode.currentData() == "custom"))
+        dns_box = QWidget()
+        dns_layout = QVBoxLayout(dns_box)
+        dns_layout.setContentsMargins(0, 0, 0, 0)
+        dns_layout.addWidget(self.dns_mode)
+        dns_layout.addWidget(self.dns)
         for label, widget in (("设备名称", self.name), (f"{native_arch_label()} 系统镜像", self.image),
                               ("内存", self.memory), ("CPU", self.cpus), ("宽度", self.width),
                               ("高度", self.height), ("屏幕密度", self.density), ("GPU", self.gpu),
-                              ("DNS", self.dns)):
+                              ("DNS", dns_box)):
             form.addRow(label, widget)
         layout.addLayout(form)
         hint = QLabel(
@@ -77,7 +95,7 @@ class AndroidDialog(QDialog):
             "设备数据独立保存；默认 6 GiB 数据分区，每次冷启动，不自动加载或保存快照。\n"
             "仅支持宿主原生架构（ARM64 宿主运行 arm64-v8a，x86_64 宿主运行 x86_64）。摄像头、录音和音频默认关闭；不会自动安装 Google Play。\n"
             "当前引擎：API 37 及以上至少 4096 MiB，API 36 至少 2560 MiB；更小的设置会被自动提高。"
-            f"\nDNS 留空时为自动：{self.dns_hint()}。可用逗号分隔最多 4 个服务器。"
+            f"\nDNS 选择自动时：{self.dns_hint()}。"
         )
         hint.setWordWrap(True)
         hint.setObjectName("muted")
@@ -90,18 +108,29 @@ class AndroidDialog(QDialog):
         layout.addWidget(buttons)
 
     def dns_hint(self):
-        value = effective_dns_servers(self.config, host_dns_servers())
+        value = effective_dns_servers(replace(self.config, dns_server=""), host_dns_servers())
         return f"使用 {value}" if value else "跟随宿主 DNS"
+
+    def dns_value(self):
+        mode = self.dns_mode.currentData()
+        if mode == "host":
+            return "host"
+        if mode == "custom":
+            return self.dns.text().strip()
+        return ""
 
     def update_memory_bounds(self, image):
         selected = replace(self.config, image=image)
         self.memory.setMinimum(selected.minimum_memory_mb)
 
     def save(self):
+        if self.dns_mode.currentData() == "custom" and not self.dns.text().strip():
+            QMessageBox.warning(self, "Android 配置无效", "请填写自定义 DNS，或改选其他 DNS 模式")
+            return
         config = replace(self.config, name=self.name.text().strip(), image=self.image.currentText(),
                          memory_mb=self.memory.value(), cpus=self.cpus.value(), width=self.width.value(),
                          height=self.height.value(), density=self.density.value(), gpu=self.gpu.currentData(),
-                         dns_server=self.dns.text().strip())
+                         dns_server=self.dns_value())
         try:
             config.validate()
         except ValueError as exc:

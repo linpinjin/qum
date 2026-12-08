@@ -133,6 +133,9 @@ class AndroidModelTest(AndroidFixture):
         self.assertEqual(effective_dns_servers(self.config, ["198.18.0.2"]), "223.5.5.5,119.29.29.29")
         self.assertEqual(effective_dns_servers(self.config, ["192.168.1.1"]), "")
         self.assertEqual(effective_dns_servers(self.config), effective_dns_servers(self.config, host_dns_servers()))
+        host_only = replace(self.config, dns_server="host")
+        host_only.validate()
+        self.assertEqual(effective_dns_servers(host_only, ["198.18.0.2"]), "")
         explicit = replace(self.config, dns_server="1.1.1.1, 8.8.8.8")
         self.assertEqual(effective_dns_servers(explicit, ["198.18.0.2"]), "1.1.1.1,8.8.8.8")
         self.assertEqual(effective_dns_servers(replace(self.config, dns_server="auto"), ["198.18.0.2"]),
