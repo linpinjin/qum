@@ -40,3 +40,5 @@ __pycache__/
 ._*
 Thumbs.db
 Desktop.ini
+
+tools/
